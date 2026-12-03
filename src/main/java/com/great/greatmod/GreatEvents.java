@@ -37,7 +37,7 @@ public class GreatEvents {
         if (e.player instanceof ServerPlayer p && Abilities.active(p)) Abilities.tick(p);
     }
 
-    /** Fusion = intocable por todo (salvo /kill). Ojo Rojo = contraataca. Great normal = no bloquea nada. */
+    /** Fusion = intocable por todo (salvo /kill). Ojo Rojo = contraataca. */
     @SubscribeEvent
     public static void onAttack(LivingAttackEvent e) {
         if (!(e.getEntity() instanceof ServerPlayer p)) return;
@@ -69,13 +69,20 @@ public class GreatEvents {
         }
     }
 
-    /** Great normal recibe la mitad del dano; Ojo Rojo solo un 10%. */
+    /**
+     * Great recibe la mitad del dano (Ojo Rojo: 10%).
+     * Y sus golpes normales se multiplican por su poder (x5 / x15 con espada / x30 / x50).
+     */
     @SubscribeEvent
     public static void onHurt(LivingHurtEvent e) {
         if (e.getEntity() instanceof ServerPlayer p) {
             int t = Abilities.tier(p);
             if (t == 1) e.setAmount(e.getAmount() * 0.5f);
             else if (t == 2) e.setAmount(e.getAmount() * 0.1f);
+        }
+        if (e.getSource().getEntity() instanceof ServerPlayer a && e.getEntity() != a
+                && !COUNTER && !Abilities.SKILL_HIT && e.getSource().getDirectEntity() == a) {
+            if (Abilities.tier(a) > 0) e.setAmount(e.getAmount() * (float) Abilities.dmg(a));
         }
     }
 
@@ -85,8 +92,7 @@ public class GreatEvents {
         if (e.getSource().getEntity() instanceof ServerPlayer p && e.getEntity() != p) {
             int t = Abilities.tier(p);
             if (t < 2) return;
-            float floor = t == 2 ? 20f : (Abilities.is(p, Abilities.BLESSED) ? 200f : 60f);
-            e.setAmount(Math.max(e.getAmount(), floor));
+            e.setAmount(Math.max(e.getAmount(), t == 2 ? 30f : 100f));
         }
     }
 
@@ -131,7 +137,7 @@ public class GreatEvents {
     @SubscribeEvent
     public static void onLogin(PlayerEvent.PlayerLoggedInEvent e) {
         if (e.getEntity() instanceof ServerPlayer p) {
-            Abilities.syncHealthMod(p);   // limpia el bonus de vida si ya no esta en Fusion
+            Abilities.syncHealthMod(p);
             Abilities.sync(p);
         }
     }
@@ -140,9 +146,9 @@ public class GreatEvents {
     @SubscribeEvent
     public static void onStartTracking(PlayerEvent.StartTracking e) {
         if (e.getTarget() instanceof ServerPlayer target && e.getEntity() instanceof ServerPlayer viewer) {
-            int t = Abilities.tier(target);
-            if (t > 0 && Net.CHANNEL != null) {
-                Net.CHANNEL.send(PacketDistributor.PLAYER.with(() -> viewer), new StatePacket(target.getUUID(), t));
+            int v = Abilities.visual(target);
+            if (v > 0 && Net.CHANNEL != null) {
+                Net.CHANNEL.send(PacketDistributor.PLAYER.with(() -> viewer), new StatePacket(target.getUUID(), v));
             }
         }
     }

@@ -19,7 +19,7 @@ public class ActionPacket {
         NetworkEvent.Context c = ctx.get();
         c.enqueueWork(() -> {
             ServerPlayer p = c.getSender();
-            if (p != null && m.id >= 0 && m.id <= Abilities.DASH) {
+            if (p != null && m.id >= 0 && m.id <= Abilities.SUPERNOVA) {
                 Abilities.handle(p, m.id);
             }
         });
