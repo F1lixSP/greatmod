@@ -8,11 +8,11 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.boss.wither.WitherBoss;
-import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.living.LivingAttackEvent;
@@ -22,8 +22,9 @@ import net.minecraftforge.event.entity.living.LivingFallEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
-import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.LogicalSide;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.network.PacketDistributor;
 
 @Mod.EventBusSubscriber(modid = GreatMod.MODID)
 public class GreatEvents {
@@ -36,49 +37,59 @@ public class GreatEvents {
         if (e.player instanceof ServerPlayer p && Abilities.active(p)) Abilities.tick(p);
     }
 
-    /** 2. Invulnerabilidad absoluta + 3. reflejos (contraataque). */
+    /** Fusion = intocable por todo (salvo /kill). Ojo Rojo = contraataca. Great normal = no bloquea nada. */
     @SubscribeEvent
     public static void onAttack(LivingAttackEvent e) {
-        if (!(e.getEntity() instanceof ServerPlayer p) || !Abilities.active(p)) return;
+        if (!(e.getEntity() instanceof ServerPlayer p)) return;
+        int t = Abilities.tier(p);
+        if (t == 0) return;
         DamageSource s = e.getSource();
-        if (s.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) return;      // void, /kill, corte cosmico
+
+        if (t == 3) {
+            if (s.is(DamageTypes.GENERIC_KILL) && s.getEntity() == null) return;   // /kill de administrador
+            if (s.is(DamageTypes.FELL_OUT_OF_WORLD)) Abilities.rescueFromVoid(p);
+            counter(p, s);
+            e.setCanceled(true);
+            return;
+        }
+        if (s.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) return;
+        if (t == 2) counter(p, s);
+    }
+
+    private static void counter(ServerPlayer p, DamageSource s) {
         Entity att = s.getEntity();
-        if (att instanceof LivingEntity la && la != p) {
-            // Un Sword Saint con la Black Blood si puede rasguñarlo
-            if (la.getMainHandItem().getItem() instanceof BlackBloodGreatsword) return;
-            if (s.getDirectEntity() == att && !COUNTER && p.distanceTo(la) < 8) {
-                COUNTER = true;
-                try {
-                    la.hurt(p.level().damageSources().playerAttack(p), (float) (8 * Abilities.mult(p)));
-                    Abilities.knock(la, la.position().subtract(p.position()), 1.2, 0.3);
-                } finally {
-                    COUNTER = false;
-                }
+        if (att instanceof LivingEntity la && la != p && s.getDirectEntity() == att && !COUNTER && p.distanceTo(la) < 8) {
+            COUNTER = true;
+            try {
+                la.hurt(p.level().damageSources().playerAttack(p), (float) (8 * Abilities.dmg(p)));
+                Abilities.knock(la, la.position().subtract(p.position()), 1.2, 0.3);
+            } finally {
+                COUNTER = false;
             }
         }
-        e.setCanceled(true);
     }
 
-    /** Solo un rasguño si lo golpea alguien con la Black Blood. */
+    /** Great normal recibe la mitad del dano; Ojo Rojo solo un 10%. */
     @SubscribeEvent
     public static void onHurt(LivingHurtEvent e) {
-        if (e.getEntity() instanceof ServerPlayer p && Abilities.active(p)
-                && e.getSource().getEntity() instanceof LivingEntity la
-                && la.getMainHandItem().getItem() instanceof BlackBloodGreatsword) {
-            e.setAmount(Math.min(e.getAmount(), 2.0f));
+        if (e.getEntity() instanceof ServerPlayer p) {
+            int t = Abilities.tier(p);
+            if (t == 1) e.setAmount(e.getAmount() * 0.5f);
+            else if (t == 2) e.setAmount(e.getAmount() * 0.1f);
         }
     }
 
-    /** 1. Fuerza trascendente: el dano de Great atraviesa la armadura. */
+    /** Ojo Rojo y Fusion: el golpe atraviesa la armadura con un dano minimo enorme. */
     @SubscribeEvent
     public static void onDamage(LivingDamageEvent e) {
-        if (e.getSource().getEntity() instanceof ServerPlayer p && Abilities.active(p) && e.getEntity() != p) {
-            if (e.getEntity() instanceof ServerPlayer v && Abilities.active(v)) return;
-            e.setAmount(Math.max(e.getAmount(), (float) (40 * Abilities.mult(p))));
+        if (e.getSource().getEntity() instanceof ServerPlayer p && e.getEntity() != p) {
+            int t = Abilities.tier(p);
+            if (t < 2) return;
+            float floor = t == 2 ? 20f : (Abilities.is(p, Abilities.BLESSED) ? 200f : 60f);
+            e.setAmount(Math.max(e.getAmount(), floor));
         }
     }
 
-    /** Caidas: sin dano, y si es larga hace onda de choque + crater. */
     @SubscribeEvent
     public static void onFall(LivingFallEvent e) {
         if (e.getEntity() instanceof ServerPlayer p && Abilities.active(p)) {
@@ -92,7 +103,7 @@ public class GreatEvents {
         LivingEntity v = e.getEntity();
         DamageSource s = e.getSource();
 
-        // 6. Herencia de Bear: no puede morir (salvo /kill o vacio)
+        // Herencia de Bear: no puede morir (salvo /kill o vacio)
         if (v instanceof ServerPlayer p && Abilities.active(p) && Abilities.is(p, Abilities.BLESSED)) {
             boolean admin = s.is(DamageTypeTags.BYPASSES_INVULNERABILITY) && s.getEntity() == null;
             if (!admin) {
@@ -102,18 +113,11 @@ public class GreatEvents {
             }
         }
 
+        // Prueba de dignidad ante Bear
         if (s.getEntity() instanceof ServerPlayer k && Abilities.active(k) && v != k) {
-            // Prueba de dignidad ante Bear
             if ((v instanceof EnderDragon || v instanceof WitherBoss) && !Abilities.is(k, Abilities.BLESSED)) {
                 Abilities.bless(k);
             }
-            // 7. Ojo Rojo automatico: 4 muertes en 10 segundos
-            CompoundTag d = k.getPersistentData();
-            long now = k.level().getGameTime();
-            int n = (now - d.getLong("great_rage_t") <= 200) ? d.getInt("great_rage_n") + 1 : 1;
-            d.putLong("great_rage_t", now);
-            d.putInt("great_rage_n", n);
-            if (n >= 4 && !Abilities.is(k, Abilities.RED)) Abilities.setRed(k, true);
         }
     }
 
@@ -122,6 +126,25 @@ public class GreatEvents {
         CompoundTag o = e.getOriginal().getPersistentData();
         CompoundTag n = e.getEntity().getPersistentData();
         for (String k : Abilities.ALL_KEYS) n.putBoolean(k, o.getBoolean(k));
+    }
+
+    @SubscribeEvent
+    public static void onLogin(PlayerEvent.PlayerLoggedInEvent e) {
+        if (e.getEntity() instanceof ServerPlayer p) {
+            Abilities.syncHealthMod(p);   // limpia el bonus de vida si ya no esta en Fusion
+            Abilities.sync(p);
+        }
+    }
+
+    /** Cuando alguien empieza a ver a un jugador Great, le mandamos su apariencia. */
+    @SubscribeEvent
+    public static void onStartTracking(PlayerEvent.StartTracking e) {
+        if (e.getTarget() instanceof ServerPlayer target && e.getEntity() instanceof ServerPlayer viewer) {
+            int t = Abilities.tier(target);
+            if (t > 0 && Net.CHANNEL != null) {
+                Net.CHANNEL.send(PacketDistributor.PLAYER.with(() -> viewer), new StatePacket(target.getUUID(), t));
+            }
+        }
     }
 
     @SubscribeEvent
@@ -143,6 +166,8 @@ public class GreatEvents {
                     ServerPlayer p = c.getSource().getPlayerOrException();
                     for (String k : Abilities.ALL_KEYS) Abilities.set(p, k, false);
                     Abilities.clearEffects(p);
+                    Abilities.syncHealthMod(p);
+                    Abilities.sync(p);
                     p.sendSystemMessage(Component.literal("Estado de Great reiniciado"));
                     return 1;
                 })));

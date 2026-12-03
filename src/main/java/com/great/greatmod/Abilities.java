@@ -20,6 +20,9 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.boss.EnderDragonPart;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -36,6 +39,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.network.PacketDistributor;
 import org.joml.Vector3f;
 
 import java.util.ArrayList;
@@ -46,41 +50,75 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+/**
+ * Niveles (tier):
+ *   0 = normal | 1 = Great (mejora buena) | 2 = Ojo Rojo (mejora extrema) | 3 = Fusion Lohumlagha (intocable)
+ * Ojo Rojo y Fusion son excluyentes (activar uno apaga el otro) y SOLO se activan con su tecla.
+ */
 public class Abilities {
-    // ---- claves de estado (guardadas en los datos persistentes del jugador) ----
     public static final String ACTIVE = "great_active";
     public static final String RED = "great_red";
     public static final String FUSION = "great_fusion";
     public static final String BLESSED = "great_blessed";
     public static final String[] ALL_KEYS = { ACTIVE, RED, FUSION, BLESSED };
 
-    // ---- ids de acciones (= indice de tecla en ClientEvents.KEYS) ----
     public static final int TRANSFORM = 0, RED_EYE = 1, FUSION_ID = 2, SWORD = 3, PUNCH = 4,
             CLEAVE = 5, AURA = 6, UNCUT = 7, BEAR = 8, BEHEAD = 9, DASH = 10;
 
     static final DustParticleOptions BLACK = new DustParticleOptions(new Vector3f(0.04f, 0.0f, 0.06f), 2.0f);
     static final DustParticleOptions RED_DUST = new DustParticleOptions(new Vector3f(0.85f, 0.0f, 0.0f), 1.6f);
+    static final DustParticleOptions VIOLET = new DustParticleOptions(new Vector3f(0.6f, 0.3f, 1.0f), 1.6f);
 
+    private static final UUID HP_MOD = UUID.fromString("5f1b6b2e-3c0d-4a7e-9a3e-6d1f2f0f7a11");
     private static final Map<UUID, long[]> CD = new HashMap<>();
 
     // =====================================================================
-    //  Estado
+    //  Estado y niveles
     // =====================================================================
     public static boolean is(Player p, String k) { return p.getPersistentData().getBoolean(k); }
     public static void set(Player p, String k, boolean v) { p.getPersistentData().putBoolean(k, v); }
     public static boolean active(Player p) { return is(p, ACTIVE); }
 
-    /** Multiplicador de poder: Ojo Rojo, Fusion y bendicion de Bear. */
-    public static double mult(Player p) {
-        boolean b = is(p, BLESSED);
-        double m = 1.0;
-        if (is(p, RED)) m += 0.5;
-        if (is(p, FUSION)) m += b ? 0.75 : 0.25;   // sin bendicion: salida cosmica recortada
-        if (b) m *= 1.5;
-        return m;
+    public static int tier(Player p) {
+        if (!active(p)) return 0;
+        if (is(p, FUSION)) return 3;
+        if (is(p, RED)) return 2;
+        return 1;
+    }
+
+    /** Multiplicador de dano de las habilidades: x1 / x2 / x10 (sin bendicion la Fusion rinde a la mitad: x5). */
+    public static double dmg(Player p) {
+        switch (tier(p)) {
+            case 2: return 2.0;
+            case 3: return is(p, BLESSED) ? 10.0 : 5.0;
+            default: return 1.0;
+        }
+    }
+
+    /** Multiplicador de alcance lineal: x1 / x3 / x6 (5 -> 15 -> 30 bloques en el punetazo). */
+    public static double reach(Player p) {
+        switch (tier(p)) {
+            case 2: return 3.0;
+            case 3: return is(p, BLESSED) ? 6.0 : 3.0;
+            default: return 1.0;
+        }
+    }
+
+    /** Multiplicador de area: x1 / x2 / x4. */
+    public static double area(Player p) {
+        switch (tier(p)) {
+            case 2: return 2.0;
+            case 3: return is(p, BLESSED) ? 4.0 : 2.0;
+            default: return 1.0;
+        }
     }
 
     static void msg(ServerPlayer p, String s) { p.displayClientMessage(Component.literal(s), true); }
+
+    public static void sync(ServerPlayer p) {
+        if (Net.CHANNEL == null) return;
+        Net.CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> p), new StatePacket(p.getUUID(), tier(p)));
+    }
 
     private static boolean cd(ServerPlayer p, int id, int ticks) {
         long now = p.level().getGameTime();
@@ -98,10 +136,7 @@ public class Abilities {
     }
 
     private static boolean needBless(ServerPlayer p) {
-        if (!is(p, BLESSED)) {
-            msg(p, "§cBear aun no te considera digno. Derrota al Ender Dragon o al Wither.");
-            return false;
-        }
+        if (!is(p, BLESSED)) { msg(p, "§cBear aun no te considera digno. Derrota al Ender Dragon o al Wither."); return false; }
         return true;
     }
 
@@ -128,7 +163,7 @@ public class Abilities {
     }
 
     // =====================================================================
-    //  Transformaciones
+    //  Transformaciones (todas manuales)
     // =====================================================================
     private static void toggleGreat(ServerPlayer p) {
         boolean on = !active(p);
@@ -136,7 +171,7 @@ public class Abilities {
         clearEffects(p);
         ServerLevel l = (ServerLevel) p.level();
         if (on) {
-            msg(p, "§4§lGREAT §r§7- el poder trascendente despierta");
+            msg(p, "§4§lGREAT §r§7- el poder despierta");
             l.playSound(null, p.blockPosition(), SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.PLAYERS, 1f, 0.7f);
             l.sendParticles(ParticleTypes.EXPLOSION, p.getX(), p.getY() + 1, p.getZ(), 3, 0.5, 0.5, 0.5, 0);
         } else {
@@ -145,23 +180,31 @@ public class Abilities {
             dismiss(p);
             msg(p, "§7Has vuelto a la normalidad");
         }
+        syncHealthMod(p);
+        sync(p);
     }
 
     public static void setRed(ServerPlayer p, boolean on) {
         set(p, RED, on);
+        if (on) set(p, FUSION, false);
         clearEffects(p);
+        syncHealthMod(p);
         msg(p, on ? "§4§lOJO ROJO §r§c- intencion asesina desatada" : "§7Ojo Rojo desactivado");
         if (on) p.level().playSound(null, p.blockPosition(), SoundEvents.ENDER_DRAGON_GROWL, SoundSource.PLAYERS, 1f, 0.6f);
+        sync(p);
     }
 
     private static void setFusion(ServerPlayer p, boolean on) {
         set(p, FUSION, on);
+        if (on) set(p, RED, false);
         clearEffects(p);
+        syncHealthMod(p);
         if (on) {
-            msg(p, is(p, BLESSED) ? "§5§lFUSION LOHUMLAGHA §r§d- salida cosmica completa"
-                                  : "§5§lFUSION LOHUMLAGHA §r§7- salida cosmica limitada (Bear aun te evalua)");
+            msg(p, is(p, BLESSED) ? "§5§lFUSION LOHUMLAGHA §r§d- intocable, salida cosmica completa"
+                                  : "§5§lFUSION LOHUMLAGHA §r§7- intocable, pero Bear aun te evalua (poder a la mitad)");
             p.level().playSound(null, p.blockPosition(), SoundEvents.WITHER_SPAWN, SoundSource.PLAYERS, 0.8f, 1.2f);
         } else msg(p, "§7Fusion desactivada");
+        sync(p);
     }
 
     public static void bless(ServerPlayer p) {
@@ -176,58 +219,113 @@ public class Abilities {
     // =====================================================================
     private static final MobEffect[] OWN_EFFECTS = {
             MobEffects.DAMAGE_BOOST, MobEffects.DIG_SPEED, MobEffects.MOVEMENT_SPEED, MobEffects.JUMP,
-            MobEffects.DAMAGE_RESISTANCE, MobEffects.WATER_BREATHING, MobEffects.FIRE_RESISTANCE,
-            MobEffects.REGENERATION, MobEffects.HEALTH_BOOST };
+            MobEffects.DAMAGE_RESISTANCE, MobEffects.WATER_BREATHING, MobEffects.FIRE_RESISTANCE };
+
+    // indice = tier - 1
+    private static final int[] STR = { 2, 9, 19 };
+    private static final int[] HASTE = { 2, 5, 9 };
+    private static final int[] SPEED = { 1, 3, 4 };
+    private static final int[] JUMP = { 1, 3, 4 };
+    private static final int[] RES = { 1, 3, 4 };
 
     static void clearEffects(ServerPlayer p) { for (MobEffect e : OWN_EFFECTS) p.removeEffect(e); }
 
-    private static void add(ServerPlayer p, MobEffect e, int amp) {
-        p.addEffect(new MobEffectInstance(e, 30, amp, true, false, false));
+    /** Solo vuelve a aplicar el efecto si falta o esta por acabarse (evita refrescos constantes). */
+    private static void ensure(ServerPlayer p, MobEffect e, int amp) {
+        MobEffectInstance cur = p.getEffect(e);
+        if (cur == null || cur.getAmplifier() != amp || cur.getDuration() <= 15) {
+            p.addEffect(new MobEffectInstance(e, 40, amp, true, false, false));
+        }
+    }
+
+    /** +40 de vida maxima en Fusion mediante un modificador permanente (en vez del efecto Health Boost). */
+    static void syncHealthMod(ServerPlayer p) {
+        AttributeInstance a = p.getAttribute(Attributes.MAX_HEALTH);
+        if (a == null) return;
+        boolean want = tier(p) == 3;
+        AttributeModifier cur = a.getModifier(HP_MOD);
+        if (want && cur == null) {
+            a.addPermanentModifier(new AttributeModifier(HP_MOD, "great_fusion_hp", 40.0, AttributeModifier.Operation.ADDITION));
+            p.setHealth(p.getMaxHealth());
+        } else if (!want && cur != null) {
+            a.removeModifier(HP_MOD);
+            if (p.getHealth() > p.getMaxHealth()) p.setHealth(p.getMaxHealth());
+        }
     }
 
     public static void tick(ServerPlayer p) {
+        int t = tier(p);
+        if (t == 0) return;
         ServerLevel l = (ServerLevel) p.level();
-        p.setAirSupply(p.getMaxAirSupply());   // "respira" con puro poder
+        p.setAirSupply(p.getMaxAirSupply());
         p.clearFire();
 
         if (p.tickCount % 5 == 0) {
-            boolean red = is(p, RED), fus = is(p, FUSION), bl = is(p, BLESSED);
-            add(p, MobEffects.DAMAGE_BOOST, red ? 19 : 9);
-            add(p, MobEffects.DIG_SPEED, red ? 9 : 5);
-            add(p, MobEffects.MOVEMENT_SPEED, 2 + (red ? 2 : 0) + (fus ? 1 : 0));
-            add(p, MobEffects.JUMP, red ? 5 : 3);
-            add(p, MobEffects.DAMAGE_RESISTANCE, 4);
-            add(p, MobEffects.WATER_BREATHING, 0);
-            add(p, MobEffects.FIRE_RESISTANCE, 0);
-            if (bl) add(p, MobEffects.REGENERATION, 3);
-            if (fus) add(p, MobEffects.HEALTH_BOOST, 9);
-            for (MobEffectInstance i : new ArrayList<>(p.getActiveEffects())) {
-                if (i.getEffect().getCategory() == MobEffectCategory.HARMFUL) p.removeEffect(i.getEffect());
+            int i = t - 1;
+            ensure(p, MobEffects.DAMAGE_BOOST, STR[i]);
+            ensure(p, MobEffects.DIG_SPEED, HASTE[i]);
+            ensure(p, MobEffects.MOVEMENT_SPEED, SPEED[i]);
+            ensure(p, MobEffects.JUMP, JUMP[i]);
+            ensure(p, MobEffects.DAMAGE_RESISTANCE, RES[i]);
+            ensure(p, MobEffects.WATER_BREATHING, 0);
+            ensure(p, MobEffects.FIRE_RESISTANCE, 0);
+            if (t >= 2) {
+                for (MobEffectInstance inst : new ArrayList<>(p.getActiveEffects())) {
+                    if (inst.getEffect().getCategory() == MobEffectCategory.HARMFUL) p.removeEffect(inst.getEffect());
+                }
             }
-            p.getFoodData().setFoodLevel(20);
+            if (p.getFoodData().getFoodLevel() < 20) p.getFoodData().setFoodLevel(20);
         }
-        if (p.tickCount % 3 == 0) {
-            if (is(p, RED)) l.sendParticles(RED_DUST, p.getX(), p.getY() + 1.7, p.getZ(), 2, 0.25, 0.15, 0.25, 0);
-            if (is(p, FUSION)) l.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, p.getX(), p.getY() + 1, p.getZ(), 2, 0.4, 0.8, 0.4, 0.01);
-            if (is(p, BLESSED)) l.sendParticles(ParticleTypes.END_ROD, p.getX(), p.getY() + 1, p.getZ(), 1, 0.5, 1, 0.5, 0.01);
+        if (p.tickCount % 20 == 0) syncHealthMod(p);
+
+        if (t == 3) {
+            if (p.getHealth() < p.getMaxHealth()) p.setHealth(p.getMaxHealth());
+        } else if (is(p, BLESSED) && p.tickCount % 20 == 0 && p.getHealth() < p.getMaxHealth()) {
+            p.heal(4.0f);
+        }
+
+        // Auras visibles
+        if (p.tickCount % 2 == 0) {
+            double x = p.getX(), y = p.getY(), z = p.getZ();
+            if (t == 1) {
+                l.sendParticles(ParticleTypes.SMOKE, x, y + 0.2, z, 1, 0.3, 0.1, 0.3, 0.01);
+            } else if (t == 2) {
+                l.sendParticles(RED_DUST, x, y + 1.0, z, 5, 0.45, 0.9, 0.45, 0);
+                l.sendParticles(ParticleTypes.FLAME, x, y + 0.1, z, 2, 0.3, 0.05, 0.3, 0.02);
+            } else {
+                l.sendParticles(VIOLET, x, y + 1.0, z, 6, 0.5, 1.0, 0.5, 0);
+                l.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, x, y + 0.5, z, 4, 0.4, 0.7, 0.4, 0.03);
+                l.sendParticles(ParticleTypes.END_ROD, x, y + 1.0, z, 1, 0.6, 1.0, 0.6, 0.01);
+            }
         }
     }
 
-    /** Impacto contra el suelo tras una caida larga: onda de choque y crater. */
+    /** Fusion: lo rescata del vacio (nada puede danarlo). */
+    public static void rescueFromVoid(ServerPlayer p) {
+        ServerLevel l = (ServerLevel) p.level();
+        BlockPos sp = l.getSharedSpawnPos();
+        p.teleportTo(l, sp.getX() + 0.5, sp.getY() + 1, sp.getZ() + 0.5, p.getYRot(), p.getXRot());
+        p.setDeltaMovement(Vec3.ZERO);
+        p.hurtMarked = true;
+        p.fallDistance = 0;
+    }
+
+    /** Impacto contra el suelo tras una caida larga. */
     public static void slam(ServerPlayer p, float dist) {
         ServerLevel l = (ServerLevel) p.level();
-        double m = mult(p);
-        double r = Math.min(7.0, 1.5 + dist / 5.0);
+        int t = tier(p);
+        double r = Math.min(10.0, (1.5 + dist / 5.0) * Math.sqrt(area(p)));
         for (Entity e : targets(l, p, p.getBoundingBox().inflate(r * 2, 3, r * 2))) {
-            hit(l, p, e, (float) (15 * m));
-            knock(e, e.position().subtract(p.position()), 1.5, 0.6);
+            hit(l, p, e, (float) (12 * dmg(p)));
+            knock(e, e.position().subtract(p.position()), 1.5 + 0.3 * t, 0.6);
         }
         BlockPos c = p.blockPosition().below();
         int ri = (int) Math.ceil(r);
+        float maxH = t == 1 ? 5.0f : Float.MAX_VALUE;
         for (int dx = -ri; dx <= ri; dx++)
             for (int dy = -ri; dy <= 0; dy++)
                 for (int dz = -ri; dz <= ri; dz++)
-                    if (dx * dx + dy * dy + dz * dz <= r * r) cut(l, c.offset(dx, dy, dz));
+                    if (dx * dx + dy * dy + dz * dz <= r * r) cut(l, c.offset(dx, dy, dz), maxH);
         l.sendParticles(ParticleTypes.EXPLOSION_EMITTER, p.getX(), p.getY(), p.getZ(), 1, 0, 0, 0, 0);
         l.playSound(null, p.blockPosition(), SoundEvents.GENERIC_EXPLODE, SoundSource.PLAYERS, 2f, 0.6f);
     }
@@ -258,69 +356,95 @@ public class Abilities {
     }
 
     // =====================================================================
-    //  Tecnicas
+    //  Tecnicas (todas escalan con el nivel: dmg / reach / area)
     // =====================================================================
-    /** 10. Punetazo de presion de aire. */
+
+    /** Punetazo de presion de aire: 5 bloques -> 15 (Ojo Rojo, dano x2) -> 30 (Fusion, dano x10). */
     private static void punch(ServerPlayer p, ServerLevel l) {
         if (cd(p, PUNCH, 8)) return;
-        double m = mult(p), range = 18;
+        int t = tier(p);
+        double range = 5 * reach(p), width = 1.2 + t * 0.8, dm = dmg(p);
         Vec3 eye = p.getEyePosition(), look = p.getLookAngle();
-        for (Entity e : targets(l, p, p.getBoundingBox().expandTowards(look.scale(range)).inflate(4))) {
+        AABB box = p.getBoundingBox().expandTowards(look.scale(range)).inflate(width + 1);
+        for (Entity e : targets(l, p, box)) {
             Vec3 to = e.getBoundingBox().getCenter().subtract(eye);
-            double d = to.length();
-            if (d > range || d < 1.0E-4) continue;
-            if (to.normalize().dot(look) < 0.85) continue;
-            hit(l, p, e, (float) (30 * m));
-            knock(e, look, 3.0, 0.5);
+            double along = to.dot(look);
+            if (along < 0 || along > range) continue;
+            double perp = to.subtract(look.scale(along)).length();
+            if (perp > width + e.getBbWidth() / 2) continue;
+            hit(l, p, e, (float) (15 * dm));
+            knock(e, look, 1.5 + t, 0.4 + 0.1 * t);
         }
-        for (int i = 1; i <= range; i += 2) {
+        if (t >= 2) {   // la onda rompe bloques blandos (hojas, cristal, tierra...)
+            int r = t == 3 ? 1 : 0;
+            float maxH = t == 3 ? 3.0f : 1.0f;
+            for (double i = 2; i <= range; i += 1.0) {
+                Vec3 c = eye.add(look.scale(i));
+                for (int dx = -r; dx <= r; dx++)
+                    for (int dy = -r; dy <= r; dy++)
+                        for (int dz = -r; dz <= r; dz++)
+                            cut(l, BlockPos.containing(c.add(dx, dy, dz)), maxH);
+            }
+        }
+        double step = Math.max(1.0, range / 15.0);
+        for (double i = 1; i <= range; i += step) {
             Vec3 c = eye.add(look.scale(i));
-            l.sendParticles(ParticleTypes.CLOUD, c.x, c.y, c.z, 4, 0.4, 0.4, 0.4, 0.05);
-            if (i % 6 == 1) l.sendParticles(ParticleTypes.EXPLOSION, c.x, c.y, c.z, 1, 0, 0, 0, 0);
+            l.sendParticles(ParticleTypes.CLOUD, c.x, c.y, c.z, 3 + t * 2, width * 0.5, width * 0.5, width * 0.5, 0.05);
+            if (t >= 2) l.sendParticles(t == 3 ? VIOLET : RED_DUST, c.x, c.y, c.z, 2, width * 0.4, width * 0.4, width * 0.4, 0);
+            l.sendParticles(ParticleTypes.EXPLOSION, c.x, c.y, c.z, 1, 0, 0, 0, 0);
         }
-        l.playSound(null, p.blockPosition(), SoundEvents.GENERIC_EXPLODE, SoundSource.PLAYERS, 1.5f, 1.4f);
+        l.playSound(null, p.blockPosition(), SoundEvents.GENERIC_EXPLODE, SoundSource.PLAYERS, 1.5f, 1.4f - 0.2f * t);
     }
 
-    /** 11. Tajo ancho "Five Steps Back". */
+    /** "Five Steps Back": arco de 180 -> 240 -> 360 grados, radio 5 -> 10 -> 20. */
     private static void cleave(ServerPlayer p, ServerLevel l) {
         if (!needSword(p) || cd(p, CLEAVE, 20)) return;
-        double m = mult(p), range = 7 + (is(p, BLESSED) ? 3 : 0);
+        int t = tier(p);
+        double range = 5 * area(p), dm = dmg(p);
+        double minDot = t == 1 ? 0.0 : (t == 2 ? -0.5 : -2.0);
         Vec3 h = flat(p);
-        for (Entity e : targets(l, p, p.getBoundingBox().inflate(range, 3, range))) {
+        for (Entity e : targets(l, p, p.getBoundingBox().inflate(range, 3 + t, range))) {
             Vec3 to = e.position().subtract(p.position());
             Vec3 f = new Vec3(to.x, 0, to.z);
             double d = f.length();
             if (d > range + e.getBbWidth()) continue;
-            if (d > 0.01 && f.normalize().dot(h) < 0.0) continue;
-            hit(l, p, e, (float) (30 * m));
-            knock(e, f, 2.4, 0.35);   // empuja ~5+ pasos hacia atras
+            if (d > 0.01 && f.normalize().dot(h) < minDot) continue;
+            hit(l, p, e, (float) (20 * dm));
+            knock(e, f, 2.4 + 0.3 * t, 0.35 + 0.1 * t);
         }
-        for (int a = -90; a <= 90; a += 15) {
+        int half = t == 1 ? 90 : (t == 2 ? 120 : 180);
+        double rs = Math.max(1.5, range / 8.0);
+        for (int a = -half; a <= half; a += 15) {
             Vec3 dir = rot(h, Math.toRadians(a));
-            for (double r = 2; r <= range; r += 1.5) {
+            for (double r = 2; r <= range; r += rs) {
                 Vec3 c = p.position().add(0, 1.2, 0).add(dir.scale(r));
-                l.sendParticles(BLACK, c.x, c.y, c.z, 1, 0.1, 0.2, 0.1, 0);
-                if (r + 1.5 > range) l.sendParticles(ParticleTypes.SWEEP_ATTACK, c.x, c.y, c.z, 1, 0, 0, 0, 0);
+                l.sendParticles(t == 3 ? VIOLET : (t == 2 ? RED_DUST : BLACK), c.x, c.y, c.z, 1, 0.1, 0.2, 0.1, 0);
+                if (r + rs > range) l.sendParticles(ParticleTypes.SWEEP_ATTACK, c.x, c.y, c.z, 1, 0, 0, 0, 0);
             }
         }
         l.playSound(null, p.blockPosition(), SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 2f, 0.5f);
     }
 
-    /** 12. Proyeccion de aura de espada (tambien destruye proyectiles/energia). */
+    /** Aura de espada: largo 10 -> 30 -> 60, ancho creciente. Destruye proyectiles. */
     private static void aura(ServerPlayer p, ServerLevel l) {
         if (!needSword(p) || cd(p, AURA, 15)) return;
-        double m = mult(p);
+        int t = tier(p);
+        double len = 10 * reach(p), half = 3 * area(p), dm = dmg(p);
         Vec3 eye = p.getEyePosition(), look = p.getLookAngle(), fh = flat(p);
         Vec3 right = new Vec3(-fh.z, 0, fh.x);
+        int n = 24;
+        double step = len / n;
         Set<Entity> done = new HashSet<>();
-        for (int i = 2; i <= 32; i++) {
+        for (int s = 1; s <= n; s++) {
+            double i = Math.max(2.0, s * step);
             Vec3 c = eye.add(look.scale(i));
-            for (int j = -4; j <= 4; j += 2) {
-                Vec3 pt = c.add(right.scale(j * 0.6)).add(0, -Math.abs(j) * 0.12, 0);
-                l.sendParticles(BLACK, pt.x, pt.y, pt.z, 1, 0, 0, 0, 0);
+            double js = Math.max(1.0, half / 4.0);
+            for (double j = -half; j <= half; j += js) {
+                Vec3 pt = c.add(right.scale(j)).add(0, -Math.abs(j) * 0.12, 0);
+                l.sendParticles(t == 3 ? VIOLET : (t == 2 ? RED_DUST : BLACK), pt.x, pt.y, pt.z, 1, 0, 0, 0, 0);
             }
-            AABB b = new AABB(c, c).inflate(3.0, 2.5, 3.0);
-            for (Entity e : targets(l, p, b)) if (done.add(e)) hit(l, p, e, (float) (25 * m));
+            AABB b = new AABB(c, c).inflate(step / 2 + half * 0.6, 2.5 * Math.sqrt(area(p)), step / 2 + half * 0.6);
+            for (Entity e : targets(l, p, b)) if (done.add(e)) hit(l, p, e, (float) (20 * dm));
             for (Projectile pr : l.getEntitiesOfClass(Projectile.class, b)) {
                 if (pr.getOwner() != p) pr.discard();
             }
@@ -328,58 +452,68 @@ public class Abilities {
         l.playSound(null, p.blockPosition(), SoundEvents.WARDEN_SONIC_BOOM, SoundSource.PLAYERS, 1f, 1.5f);
     }
 
-    /** 13. Corte "Incortable": ignora invulnerabilidad y corta bloques (incluso obsidiana). */
+    /** Corte Incortable: largo 8 -> 24 -> 48. Normal: corta piedra/minerales; Ojo Rojo y Fusion: todo (menos bedrock) y mata. */
     private static void uncuttable(ServerPlayer p, ServerLevel l) {
         if (!needSword(p) || cd(p, UNCUT, 30)) return;
-        Vec3 eye = p.getEyePosition(), look = p.getLookAngle(), end = eye.add(look.scale(24));
+        int t = tier(p);
+        double len = 8 * reach(p);
+        int halfW = (int) Math.ceil(1 + area(p));
+        int halfH = t;
+        float maxH = t == 1 ? 5.0f : Float.MAX_VALUE;
+        Vec3 eye = p.getEyePosition(), look = p.getLookAngle(), end = eye.add(look.scale(len));
         Vec3 fh = flat(p), right = new Vec3(-fh.z, 0, fh.x);
-        DamageSource src = cosmic(l, p);
-        for (Entity e : targets(l, p, new AABB(eye, end).inflate(3))) {
-            AABB bb = e.getBoundingBox().inflate(1.5);
-            if (bb.contains(eye) || bb.clip(eye, end).isPresent()) e.hurt(src, 100000f);
+        DamageSource kill = cosmic(l, p);
+        for (Entity e : targets(l, p, new AABB(eye, end).inflate(3 + t))) {
+            AABB bb = e.getBoundingBox().inflate(1.5 + t * 0.5);
+            if (bb.contains(eye) || bb.clip(eye, end).isPresent()) {
+                if (t == 1) hit(l, p, e, (float) (60 * dmg(p))); else e.hurt(kill, 100000f);
+            }
         }
-        for (int i = 1; i <= 24; i++) {
+        for (int i = 1; i <= (int) len; i++) {
             Vec3 c = eye.add(look.scale(i));
-            for (int j = -2; j <= 2; j++)
-                for (int k = -1; k <= 1; k++)
-                    cut(l, BlockPos.containing(c.add(right.scale(j)).add(0, k, 0)));
-            l.sendParticles(RED_DUST, c.x, c.y, c.z, 3, 0.3, 0.3, 0.3, 0);
+            for (int j = -halfW; j <= halfW; j++)
+                for (int k = -halfH; k <= halfH; k++)
+                    cut(l, BlockPos.containing(c.add(right.scale(j)).add(0, k, 0)), maxH);
+            l.sendParticles(t == 3 ? VIOLET : RED_DUST, c.x, c.y, c.z, 3, 0.3, 0.3, 0.3, 0);
             l.sendParticles(ParticleTypes.SWEEP_ATTACK, c.x, c.y, c.z, 1, 0, 0, 0, 0);
         }
         l.playSound(null, p.blockPosition(), SoundEvents.ENDER_DRAGON_HURT, SoundSource.PLAYERS, 1.5f, 0.5f);
     }
 
-    /** 14. Cheonhayangdan "Bear Garbs": tajo colosal que parte cielo y tierra. Requiere bendicion. */
+    /** Bear Garbs: zanja de 40 -> 64 -> 96 bloques y mas ancha. Requiere bendicion de Bear. */
     private static void bearGarbs(ServerPlayer p, ServerLevel l) {
         if (!needBless(p) || !needSword(p) || cd(p, BEAR, 200)) return;
+        int t = tier(p);
+        int len = t == 3 ? 96 : (t == 2 ? 64 : 40);
+        int halfW = t;
         Vec3 h = flat(p), right = new Vec3(-h.z, 0, h.x), o = p.position();
-        int len = 56;
         DamageSource src = cosmic(l, p);
-        AABB zone = new AABB(o, o.add(h.scale(len))).inflate(8, 40, 8);
+        AABB zone = new AABB(o, o.add(h.scale(len))).inflate(8 + 4 * t, 40, 8 + 4 * t);
         for (Entity e : targets(l, p, zone)) e.hurt(src, 100000f);
         int by = (int) Math.floor(o.y);
         for (int i = 1; i <= len; i++) {
             Vec3 c = o.add(h.scale(i));
-            for (int j = -1; j <= 1; j++) {
+            for (int j = -halfW; j <= halfW; j++) {
                 BlockPos b = BlockPos.containing(c.add(right.scale(j)));
-                for (int y = by - 16; y <= by + 8; y++) cut(l, new BlockPos(b.getX(), y, b.getZ()));
+                for (int y = by - 16; y <= by + 8; y++) cut(l, new BlockPos(b.getX(), y, b.getZ()), Float.MAX_VALUE);
             }
             if (i % 2 == 0) {
                 for (int y = -16; y <= 64; y += 6)
                     l.sendParticles(ParticleTypes.END_ROD, c.x, o.y + y, c.z, 2, 0.1, 0.1, 0.1, 0.02);
             }
-            if (i == 10 || i == 30 || i == 50) lightning(l, c);
+            if (i % 20 == 10) lightning(l, c);
         }
         l.playSound(null, p.blockPosition(), SoundEvents.GENERIC_EXPLODE, SoundSource.PLAYERS, 3f, 0.4f);
         l.playSound(null, p.blockPosition(), SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.PLAYERS, 3f, 0.5f);
         msg(p, "§6§lCheonhayangdan: BEAR GARBS");
     }
 
-    /** 15. Decapitacion cosmica: salto punto en blanco al objetivo mirado. Requiere bendicion. */
+    /** Decapitacion cosmica: alcance 16 -> 48 -> 96. En Ojo Rojo/Fusion ademas hay onda de choque al llegar. */
     private static void behead(ServerPlayer p, ServerLevel l) {
         if (!needBless(p) || !needSword(p)) return;
+        int t = tier(p);
         Vec3 eye = p.getEyePosition(), look = p.getLookAngle();
-        double range = 48, bestDot = 0.93;
+        double range = 16 * reach(p), bestDot = 0.93;
         Entity best = null;
         for (Entity e : targets(l, p, p.getBoundingBox().expandTowards(look.scale(range)).inflate(4))) {
             Vec3 to = e.getBoundingBox().getCenter().subtract(eye);
@@ -399,13 +533,19 @@ public class Abilities {
             ItemStack head = head(best);
             if (!head.isEmpty()) l.addFreshEntity(new ItemEntity(l, c.x, c.y, c.z, head));
         }
+        if (t >= 2) {
+            double r = 3 * area(p);
+            for (Entity e : targets(l, p, new AABB(c, c).inflate(r))) {
+                if (e != best) hit(l, p, e, (float) (40 * dmg(p)));
+            }
+        }
         l.sendParticles(ParticleTypes.SWEEP_ATTACK, c.x, c.y, c.z, 6, 0.6, 0.6, 0.6, 0);
         l.sendParticles(RED_DUST, c.x, c.y, c.z, 30, 0.6, 0.8, 0.6, 0);
         lightning(l, c);
         l.playSound(null, p.blockPosition(), SoundEvents.PLAYER_ATTACK_CRIT, SoundSource.PLAYERS, 2f, 0.4f);
     }
 
-    /** 4. Propulsion de poder: dash en cualquier direccion, en el aire o bajo el agua. Agachado = frenar. */
+    /** Propulsion: velocidad 1.2 -> 2.2 -> 3.5. Agachado = frenar en seco. */
     private static void dash(ServerPlayer p, ServerLevel l) {
         if (cd(p, DASH, 3)) return;
         p.fallDistance = 0;
@@ -414,7 +554,8 @@ public class Abilities {
             p.hurtMarked = true;
             return;
         }
-        double s = 2.2 * (is(p, RED) ? 1.4 : 1.0) * (is(p, FUSION) ? 1.15 : 1.0);
+        int t = tier(p);
+        double s = t == 1 ? 1.2 : (t == 2 ? 2.2 : 3.5);
         p.setDeltaMovement(p.getLookAngle().scale(s));
         p.hurtMarked = true;
         l.sendParticles(ParticleTypes.CLOUD, p.getX(), p.getY() + 0.5, p.getZ(), 8, 0.3, 0.3, 0.3, 0.05);
@@ -453,9 +594,11 @@ public class Abilities {
                 l.registryAccess().registryOrThrow(Registries.DAMAGE_TYPE).getHolderOrThrow(DamageTypes.GENERIC_KILL), p);
     }
 
-    static void cut(ServerLevel l, BlockPos pos) {
+    static void cut(ServerLevel l, BlockPos pos, float maxHardness) {
         BlockState s = l.getBlockState(pos);
-        if (s.isAir() || s.getDestroySpeed(l, pos) < 0) return;   // no toca bedrock/barrier
+        if (s.isAir()) return;
+        float h = s.getDestroySpeed(l, pos);
+        if (h < 0 || h > maxHardness) return;   // no toca bedrock/barrier
         l.setBlock(pos, Blocks.AIR.defaultBlockState(), 2 | 16);
     }
 

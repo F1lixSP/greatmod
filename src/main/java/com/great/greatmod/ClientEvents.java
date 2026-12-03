@@ -3,7 +3,12 @@ package com.great.greatmod;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.entity.EntityRenderer;
+import net.minecraft.client.renderer.entity.player.PlayerRenderer;
+import net.minecraft.world.entity.player.Player;
 import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
+import net.minecraftforge.client.event.EntityRenderersEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.client.settings.KeyConflictContext;
 import net.minecraftforge.event.TickEvent;
@@ -39,6 +44,14 @@ public class ClientEvents {
         public static void registerKeys(RegisterKeyMappingsEvent e) {
             for (KeyMapping k : KEYS) e.register(k);
         }
+
+        @SubscribeEvent
+        public static void addLayers(EntityRenderersEvent.AddLayers e) {
+            for (String skin : e.getSkins()) {
+                EntityRenderer<? extends Player> r = e.getSkin(skin);
+                if (r instanceof PlayerRenderer pr) pr.addLayer(new GreatLayer(pr));
+            }
+        }
     }
 
     @Mod.EventBusSubscriber(modid = GreatMod.MODID, value = Dist.CLIENT)
@@ -53,6 +66,11 @@ public class ClientEvents {
                     Net.CHANNEL.sendToServer(new ActionPacket(i));
                 }
             }
+        }
+
+        @SubscribeEvent
+        public static void onLogout(ClientPlayerNetworkEvent.LoggingOut e) {
+            ClientState.clear();
         }
     }
 }
