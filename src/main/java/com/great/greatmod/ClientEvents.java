@@ -3,6 +3,8 @@ package com.great.greatmod;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
 import net.minecraft.client.model.PlayerModel;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.renderer.entity.EntityRenderer;
@@ -43,14 +45,19 @@ public class ClientEvents {
             mk("dash",        InputConstants.KEY_H),  // 10
             mk("blow",        InputConstants.KEY_J),  // 11
             mk("burner",      InputConstants.KEY_K),  // 12
-            mk("supernova",   InputConstants.KEY_U)   // 13
+            mk("supernova",   InputConstants.KEY_U),  // 13
+            mk("guard",       InputConstants.KEY_I)   // 14
     };
+
+    /** Tecla solo de cliente: activa/desactiva la camara automatica en tercera persona al usar habilidades. */
+    static final KeyMapping AUTOCAM = mk("autocam", InputConstants.KEY_O);
 
     @Mod.EventBusSubscriber(modid = GreatMod.MODID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
     public static class ModBus {
         @SubscribeEvent
         public static void registerKeys(RegisterKeyMappingsEvent e) {
             for (KeyMapping k : KEYS) e.register(k);
+            e.register(AUTOCAM);
         }
 
         @SubscribeEvent
@@ -69,9 +76,15 @@ public class ClientEvents {
             if (e.phase != TickEvent.Phase.END) return;
             Minecraft mc = Minecraft.getInstance();
             if (mc.player == null || mc.screen != null) return;
+            ClientAnim.tickCamera();
+            while (AUTOCAM.consumeClick()) {
+                ClientAnim.AUTO_CAM = !ClientAnim.AUTO_CAM;
+                mc.player.displayClientMessage(Component.literal(ClientAnim.AUTO_CAM
+                        ? "§7Cámara automática en habilidades: §aACTIVADA" : "§7Cámara automática en habilidades: §cDESACTIVADA"), true);
+            }
             for (int i = 0; i < KEYS.length; i++) {
                 while (KEYS[i].consumeClick()) {
-                    Net.CHANNEL.sendToServer(new ActionPacket(i));
+                    Net.CHANNEL.sendToServer(new ActionPacket(i, Screen.hasAltDown()));
                 }
             }
         }

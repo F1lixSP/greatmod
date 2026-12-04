@@ -15,5 +15,7 @@
   "key.greatmod.dash": "Power Propulsion",
   "key.greatmod.blow": "Massive Air Blow / Fire Breath (Burner)",
   "key.greatmod.burner": "Burner Mode (blue fire)",
-  "key.greatmod.supernova": "Supernova Star"
+  "key.greatmod.supernova": "Supernova Star",
+  "key.greatmod.guard": "Sword Guard (blocks all damage)",
+  "key.greatmod.autocam": "Auto third-person camera on skills"
 }

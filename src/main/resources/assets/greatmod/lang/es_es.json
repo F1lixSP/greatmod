@@ -15,5 +15,7 @@
   "key.greatmod.dash": "Propulsión de Poder",
   "key.greatmod.blow": "Expulsión Masiva de Aire / Aliento de Fuego (Burner)",
   "key.greatmod.burner": "Modo Burner (fuego azul)",
-  "key.greatmod.supernova": "Estrella Supernova"
+  "key.greatmod.supernova": "Estrella Supernova",
+  "key.greatmod.guard": "Guardia de la espada (bloquea todo daño)",
+  "key.greatmod.autocam": "Cámara automática en habilidades"
 }

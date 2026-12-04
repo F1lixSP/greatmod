@@ -45,6 +45,13 @@ public class GreatEvents {
         if (t == 0) return;
         DamageSource s = e.getSource();
 
+        // Guardia de la espada: bloquea TODO el dano (menos /kill y vacio)
+        if (Abilities.guarding(p) && !(s.is(DamageTypeTags.BYPASSES_INVULNERABILITY) && s.getEntity() == null)) {
+            Abilities.blockHit(p, s);
+            e.setCanceled(true);
+            return;
+        }
+
         if (t == 3) {
             if (s.is(DamageTypes.GENERIC_KILL) && s.getEntity() == null) return;   // /kill de administrador
             if (s.is(DamageTypes.FELL_OUT_OF_WORLD)) Abilities.rescueFromVoid(p);
@@ -132,6 +139,11 @@ public class GreatEvents {
         CompoundTag o = e.getOriginal().getPersistentData();
         CompoundTag n = e.getEntity().getPersistentData();
         for (String k : Abilities.ALL_KEYS) n.putBoolean(k, o.getBoolean(k));
+    }
+
+    @SubscribeEvent
+    public static void onLogout(PlayerEvent.PlayerLoggedOutEvent e) {
+        if (e.getEntity() instanceof ServerPlayer p) Abilities.endGuard(p, false);
     }
 
     @SubscribeEvent

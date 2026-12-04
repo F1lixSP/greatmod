@@ -51,6 +51,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -70,11 +71,11 @@ public class Abilities {
 
     public static final int TRANSFORM = 0, RED_EYE = 1, FUSION_ID = 2, SWORD = 3, PUNCH = 4,
             CLEAVE = 5, AURA = 6, UNCUT = 7, BEAR = 8, BEHEAD = 9, DASH = 10,
-            BLOW = 11, BURNER_ID = 12, SUPERNOVA = 13;
+            BLOW = 11, BURNER_ID = 12, SUPERNOVA = 13, GUARD = 14;
 
     // ids de animacion (ver GreatAnim)
     static final int A_PUNCH = 1, A_CLEAVE = 2, A_AURA = 3, A_UNCUT = 4, A_BEAR = 5,
-            A_BEHEAD = 6, A_BLOW = 7, A_CHARGE = 8, A_RELEASE = 9;
+            A_BEHEAD = 6, A_BLOW = 7, A_CHARGE = 8, A_RELEASE = 9, A_GUARD = 10, A_BURNER = 11, A_DASH = 12;
 
     static final DustParticleOptions BLACK = new DustParticleOptions(new Vector3f(0.04f, 0.0f, 0.06f), 2.0f);
     static final DustParticleOptions RED_DUST = new DustParticleOptions(new Vector3f(0.85f, 0.0f, 0.0f), 1.6f);
@@ -123,7 +124,7 @@ public class Abilities {
     /** Valor que se manda a los clientes: bits 0-1 nivel, bit 2 modo Burner. */
     public static int visual(Player p) {
         int t = tier(p);
-        return t == 0 ? 0 : (t | (is(p, BURNER) ? 4 : 0));
+        return t == 0 ? 0 : (t | (is(p, BURNER) ? 4 : 0) | (guarding(p) ? 8 : 0));
     }
 
     static void msg(ServerPlayer p, String s) { p.displayClientMessage(Component.literal(s), true); }
@@ -146,11 +147,33 @@ public class Abilities {
 
     static void swing(ServerPlayer p) { p.swing(InteractionHand.MAIN_HAND, true); }
 
+    /** true mientras se usa la version Burner de una tecla (la fija handle()). */
+    static boolean BURN_NOW = false;
+
+    private static final String[] NAME = { "Great", "Ojo Rojo", "Fusión", "Espada", "Puñetazo", "Tajo", "Aura de espada",
+            "Corte Incortable", "Bear Garbs", "Decapitación", "Propulsión", "Soplido", "Burner", "Supernova", "Guardia" };
+    private static final String[] NAME_B = { "", "", "", "", "Puño de Fuego", "Anillo Infernal", "Ala de Fuego",
+            "Lanza de Plasma", "Pilares de Sol", "Meteoro Azul", "Propulsión Ígnea", "Aliento de Fuego", "", "", "" };
+
+    /** Devuelve true si la habilidad sigue en recarga. Si no, la arranca y muestra un aviso pequeño en la barra de acción. */
     static boolean cd(ServerPlayer p, int id, int ticks) {
         long now = p.level().getGameTime();
         long[] a = CD.computeIfAbsent(p.getUUID(), k -> new long[16]);
-        if (now < a[id]) return true;
+        final String name = (BURN_NOW && !NAME_B[id].isEmpty()) ? "§b" + NAME_B[id] : NAME[id];
+        if (now < a[id]) {
+            if (a[id] - now >= 5) msg(p, "§c" + name + " §7en recarga: §e" + String.format(Locale.ROOT, "%.1f", (a[id] - now) / 20.0) + "s");
+            return true;
+        }
         a[id] = now + ticks;
+        if (ticks >= 8) msg(p, "§7" + name + " §8» §erecarga " + String.format(Locale.ROOT, "%.1f", ticks / 20.0) + "s");
+        if (ticks >= 20) {
+            final long until = a[id];
+            final UUID uid = p.getUUID();
+            Scheduler.later(ticks, () -> {
+                long[] b = CD.get(uid);
+                if (b != null && b[id] == until && p.isAlive() && !p.isRemoved()) msg(p, "§a✔ " + name + " §alisto");
+            });
+        }
         return false;
     }
 
@@ -171,11 +194,13 @@ public class Abilities {
     // =====================================================================
     //  Despacho
     // =====================================================================
-    public static void handle(ServerPlayer p, int id) {
+    /** alt = el jugador mantiene ALT: usa la version contraria (si esta en Burner -> normal, si no -> Burner). */
+    public static void handle(ServerPlayer p, int id, boolean alt) {
         if (id == TRANSFORM) { toggleGreat(p); return; }
         if (!active(p)) { msg(p, "§cPrimero conviertete en Great (tecla G)"); return; }
         ServerLevel l = (ServerLevel) p.level();
-        boolean b = is(p, BURNER);
+        boolean b = is(p, BURNER) ^ alt;
+        BURN_NOW = b;
         switch (id) {
             case RED_EYE: setRed(p, !is(p, RED)); break;
             case FUSION_ID: setFusion(p, !is(p, FUSION)); break;
@@ -186,12 +211,14 @@ public class Abilities {
             case UNCUT: if (b) Burner.lance(p, l); else uncuttable(p, l); break;
             case BEAR: if (b) Burner.pillars(p, l); else bearGarbs(p, l); break;
             case BEHEAD: behead(p, l, b); break;
-            case DASH: dash(p, l); break;
+            case DASH: dash(p, l, b); break;
             case BLOW: if (b) Burner.breath(p, l); else blow(p, l); break;
             case BURNER_ID: toggleBurner(p); break;
             case SUPERNOVA: Supernova.start(p, l); break;
+            case GUARD: guard(p, l); break;
             default: break;
         }
+        BURN_NOW = false;
     }
 
     // =====================================================================
@@ -205,7 +232,7 @@ public class Abilities {
         if (on) {
             msg(p, "§4§lGREAT §r§7- el poder despierta");
             l.playSound(null, p.blockPosition(), SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.PLAYERS, 1f, 0.7f);
-            l.sendParticles(ParticleTypes.EXPLOSION, p.getX(), p.getY() + 1, p.getZ(), 3, 0.5, 0.5, 0.5, 0);
+            Fx.s(l, ParticleTypes.EXPLOSION, p.getX(), p.getY() + 1, p.getZ(), 3, 0.5, 0.5, 0.5, 0);
         } else {
             set(p, RED, false);
             set(p, FUSION, false);
@@ -242,11 +269,16 @@ public class Abilities {
     private static void toggleBurner(ServerPlayer p) {
         boolean on = !is(p, BURNER);
         set(p, BURNER, on);
-        msg(p, on ? "§b§lMODO BURNER §r§3- fuego azul en tus manos" : "§7Modo Burner desactivado");
         ServerLevel l = (ServerLevel) p.level();
         if (on) {
-            l.playSound(null, p.blockPosition(), SoundEvents.BLAZE_SHOOT, SoundSource.PLAYERS, 1.5f, 0.6f);
-            Fx.p(l, ParticleTypes.SOUL_FIRE_FLAME, p.position().add(0, 1, 0), 60, 0.6, 0.12);
+            msg(p, "§b§l¡Préstame tu fuerza, coleta de caballo!");
+            p.sendSystemMessage(Component.literal("§b<Great> §f¡Préstame tu fuerza, coleta de caballo!"));
+            p.sendSystemMessage(Component.literal("§7Modo Burner: tus teclas lanzan fuego azul. Mantén ALT + tecla para usar la versión normal de Great."));
+            anim(p, A_BURNER, 30);
+            Burner.activate(p, l);
+        } else {
+            msg(p, "§7Modo Burner desactivado");
+            p.sendSystemMessage(Component.literal("§7Modo Burner desactivado. Mantén ALT + tecla para usar la versión Burner."));
         }
         sync(p);
     }
@@ -300,6 +332,7 @@ public class Abilities {
         ServerLevel l = (ServerLevel) p.level();
         p.setAirSupply(p.getMaxAirSupply());
         p.clearFire();
+        guardTick(p);
 
         if (p.tickCount % 5 == 0) {
             int i = t - 1;
@@ -328,23 +361,23 @@ public class Abilities {
         if (p.tickCount % 2 == 0) {
             double x = p.getX(), y = p.getY(), z = p.getZ();
             if (t == 1) {
-                l.sendParticles(ParticleTypes.SMOKE, x, y + 0.2, z, 1, 0.3, 0.1, 0.3, 0.01);
+                Fx.s(l, ParticleTypes.SMOKE, x, y + 0.2, z, 1, 0.3, 0.1, 0.3, 0.01);
             } else if (t == 2) {
-                l.sendParticles(RED_DUST, x, y + 1.0, z, 5, 0.45, 0.9, 0.45, 0);
-                l.sendParticles(ParticleTypes.FLAME, x, y + 0.1, z, 2, 0.3, 0.05, 0.3, 0.02);
+                Fx.s(l, RED_DUST, x, y + 1.0, z, 5, 0.45, 0.9, 0.45, 0);
+                Fx.s(l, ParticleTypes.FLAME, x, y + 0.1, z, 2, 0.3, 0.05, 0.3, 0.02);
             } else {
-                l.sendParticles(VIOLET, x, y + 1.0, z, 6, 0.5, 1.0, 0.5, 0);
-                l.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, x, y + 0.5, z, 4, 0.4, 0.7, 0.4, 0.03);
-                l.sendParticles(ParticleTypes.END_ROD, x, y + 1.0, z, 1, 0.6, 1.0, 0.6, 0.01);
+                Fx.s(l, VIOLET, x, y + 1.0, z, 6, 0.5, 1.0, 0.5, 0);
+                Fx.s(l, ParticleTypes.SOUL_FIRE_FLAME, x, y + 0.5, z, 4, 0.4, 0.7, 0.4, 0.03);
+                Fx.s(l, ParticleTypes.END_ROD, x, y + 1.0, z, 1, 0.6, 1.0, 0.6, 0.01);
             }
             if (is(p, BURNER)) {   // llamas azules en las manos y la cabeza
                 Vec3 fh = Vec3.directionFromRotation(0, p.getYRot());
                 Vec3 right = new Vec3(-fh.z, 0, fh.x);
                 for (int s = -1; s <= 1; s += 2) {
                     Vec3 h = p.position().add(fh.scale(0.35)).add(right.scale(0.45 * s)).add(0, 1.0, 0);
-                    l.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, h.x, h.y, h.z, 4, 0.12, 0.2, 0.12, 0.03);
+                    Fx.s(l, ParticleTypes.SOUL_FIRE_FLAME, h.x, h.y, h.z, 4, 0.12, 0.2, 0.12, 0.03);
                 }
-                l.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, x, y + 1.9, z, 2, 0.25, 0.3, 0.25, 0.04);
+                Fx.s(l, ParticleTypes.SOUL_FIRE_FLAME, x, y + 1.9, z, 2, 0.25, 0.3, 0.25, 0.04);
             }
         }
     }
@@ -374,7 +407,7 @@ public class Abilities {
                 for (int dz = -ri; dz <= ri; dz++)
                     if (dx * dx + dy * dy + dz * dz <= r * r) cut(l, c.offset(dx, dy, dz), maxH);
         Fx.ring(l, ParticleTypes.CLOUD, p.position().add(0, 0.3, 0), new Vec3(0, 1, 0), r, (int) (r * 6), 0);
-        l.sendParticles(ParticleTypes.EXPLOSION_EMITTER, p.getX(), p.getY(), p.getZ(), 1, 0, 0, 0, 0);
+        Fx.s(l, ParticleTypes.EXPLOSION_EMITTER, p.getX(), p.getY(), p.getZ(), 1, 0, 0, 0, 0);
         l.playSound(null, p.blockPosition(), SoundEvents.GENERIC_EXPLODE, SoundSource.PLAYERS, 2f, 0.6f);
     }
 
@@ -497,7 +530,7 @@ public class Abilities {
             }
         }
         Vec3 fist = eye.add(look.scale(1.2)).add(0, -0.3, 0);
-        l.sendParticles(ParticleTypes.EXPLOSION, fist.x, fist.y, fist.z, 1, 0, 0, 0, 0);
+        Fx.s(l, ParticleTypes.EXPLOSION, fist.x, fist.y, fist.z, 1, 0, 0, 0, 0);
         double step = Math.max(1.0, range / 14.0);
         for (double i = 1.5; i <= range; i += step) {
             Vec3 c = eye.add(look.scale(i));
@@ -540,8 +573,8 @@ public class Abilities {
             Vec3 dir = rot(h, Math.toRadians(a));
             for (double r = 2; r <= range; r += rs) {
                 Vec3 c = p.position().add(0, 1.2, 0).add(dir.scale(r));
-                l.sendParticles(t == 3 ? VIOLET : (t == 2 ? RED_DUST : BLACK), c.x, c.y, c.z, 1, 0.1, 0.2, 0.1, 0);
-                if (r + rs > range) l.sendParticles(ParticleTypes.SWEEP_ATTACK, c.x, c.y, c.z, 1, 0, 0, 0, 0);
+                Fx.s(l, t == 3 ? VIOLET : (t == 2 ? RED_DUST : BLACK), c.x, c.y, c.z, 1, 0.1, 0.2, 0.1, 0);
+                if (r + rs > range) Fx.s(l, ParticleTypes.SWEEP_ATTACK, c.x, c.y, c.z, 1, 0, 0, 0, 0);
             }
         }
         Fx.ring(l, ParticleTypes.CLOUD, p.position().add(0, 0.2, 0), new Vec3(0, 1, 0), range, (int) (range * 5), 0);
@@ -570,7 +603,7 @@ public class Abilities {
             double js = Math.max(1.0, half / 4.0);
             for (double j = -half; j <= half; j += js) {
                 Vec3 pt = c.add(right.scale(j)).add(0, -Math.abs(j) * 0.12, 0);
-                l.sendParticles(t == 3 ? VIOLET : (t == 2 ? RED_DUST : BLACK), pt.x, pt.y, pt.z, 1, 0, 0, 0, 0);
+                Fx.s(l, t == 3 ? VIOLET : (t == 2 ? RED_DUST : BLACK), pt.x, pt.y, pt.z, 1, 0, 0, 0, 0);
             }
             AABB b = new AABB(c, c).inflate(step / 2 + half * 0.6, 2.5 * Math.sqrt(area(p)), step / 2 + half * 0.6);
             for (Entity e : targets(l, p, b)) if (done.add(e)) hit(l, p, e, (float) (20 * dm));
@@ -609,9 +642,9 @@ public class Abilities {
             for (int j = -halfW; j <= halfW; j++)
                 for (int k = -halfH; k <= halfH; k++)
                     cut(l, BlockPos.containing(c.add(right.scale(j)).add(0, k, 0)), maxH);
-            l.sendParticles(t == 3 ? VIOLET : RED_DUST, c.x, c.y, c.z, 3, 0.3, 0.3, 0.3, 0);
-            l.sendParticles(ParticleTypes.SWEEP_ATTACK, c.x, c.y, c.z, 1, 0, 0, 0, 0);
-            l.sendParticles(ParticleTypes.END_ROD, c.x, c.y, c.z, 1, 0.05, 0.05, 0.05, 0.01);
+            Fx.s(l, t == 3 ? VIOLET : RED_DUST, c.x, c.y, c.z, 3, 0.3, 0.3, 0.3, 0);
+            Fx.s(l, ParticleTypes.SWEEP_ATTACK, c.x, c.y, c.z, 1, 0, 0, 0, 0);
+            Fx.s(l, ParticleTypes.END_ROD, c.x, c.y, c.z, 1, 0.05, 0.05, 0.05, 0.01);
         }
         l.playSound(null, p.blockPosition(), SoundEvents.ENDER_DRAGON_HURT, SoundSource.PLAYERS, 1.5f, 0.5f);
     }
@@ -621,7 +654,7 @@ public class Abilities {
         if (!needBless(p) || !needSword(p) || cd(p, BEAR, 200)) return;
         anim(p, A_BEAR, 34);
         swing(p);
-        title(p, "§6§lCheonhayangdan", "§eBear Garbs");
+        msg(p, "§6§lCheonhayangdan: Bear Garbs");
         Scheduler.later(22, () -> { if (valid(p)) doBear(p, (ServerLevel) p.level()); });
     }
 
@@ -643,8 +676,8 @@ public class Abilities {
             }
             if (i % 2 == 0) {
                 for (int y = -16; y <= 64; y += 6)
-                    l.sendParticles(ParticleTypes.END_ROD, c.x, o.y + y, c.z, 2, 0.1, 0.1, 0.1, 0.02);
-                l.sendParticles(ParticleTypes.SWEEP_ATTACK, c.x, o.y + 1, c.z, 1, 0.3, 1.5, 0.3, 0);
+                    Fx.s(l, ParticleTypes.END_ROD, c.x, o.y + y, c.z, 2, 0.1, 0.1, 0.1, 0.02);
+                Fx.s(l, ParticleTypes.SWEEP_ATTACK, c.x, o.y + 1, c.z, 1, 0.3, 1.5, 0.3, 0);
             }
             if (i % 20 == 10) lightning(l, c);
         }
@@ -693,16 +726,16 @@ public class Abilities {
                 }
                 if (burn) { Fx.p(lv, ParticleTypes.SOUL_FIRE_FLAME, c, 80, r * 0.5, 0.2); Burner.groundFire(lv, c, 160); }
             }
-            lv.sendParticles(ParticleTypes.SWEEP_ATTACK, c.x, c.y, c.z, 6, 0.6, 0.6, 0.6, 0);
-            lv.sendParticles(RED_DUST, c.x, c.y, c.z, 30, 0.6, 0.8, 0.6, 0);
+            Fx.s(lv, ParticleTypes.SWEEP_ATTACK, c.x, c.y, c.z, 6, 0.6, 0.6, 0.6, 0);
+            Fx.s(lv, RED_DUST, c.x, c.y, c.z, 30, 0.6, 0.8, 0.6, 0);
             lightning(lv, c);
             lv.playSound(null, p.blockPosition(), SoundEvents.PLAYER_ATTACK_CRIT, SoundSource.PLAYERS, 2f, 0.4f);
         });
     }
 
-    /** Propulsion: velocidad 1.2 -> 2.2 -> 3.5. Agachado = frenar. En modo Burner deja una estela de fuego azul. */
-    private static void dash(ServerPlayer p, ServerLevel l) {
-        if (cd(p, DASH, 3)) return;
+    /** Propulsion: velocidad 1.2 -> 2.2 -> 3.5. Cada salto genera una explosion de presion de aire en los pies. Agachado = frenar. */
+    private static void dash(ServerPlayer p, ServerLevel l, boolean burn) {
+        if (cd(p, DASH, 4)) return;
         p.fallDistance = 0;
         if (p.isShiftKeyDown()) {
             p.setDeltaMovement(Vec3.ZERO);
@@ -710,20 +743,19 @@ public class Abilities {
             return;
         }
         int t = tier(p);
-        boolean burn = is(p, BURNER);
         double s = (t == 1 ? 1.2 : (t == 2 ? 2.2 : 3.5)) * (burn ? 1.3 : 1.0);
+        feetBurst(p, l, burn, t);
+        anim(p, A_DASH, 10);
         p.setDeltaMovement(p.getLookAngle().scale(s));
         p.hurtMarked = true;
-        l.sendParticles(ParticleTypes.CLOUD, p.getX(), p.getY() + 0.5, p.getZ(), 8, 0.3, 0.3, 0.3, 0.05);
-        l.playSound(null, p.blockPosition(), SoundEvents.FIREWORK_ROCKET_LAUNCH, SoundSource.PLAYERS, 0.8f, 0.7f);
         if (burn) {
             for (int k = 0; k < 8; k++) {
                 Scheduler.later(k + 1, () -> {
                     if (!valid(p)) return;
                     ServerLevel lv = (ServerLevel) p.level();
                     Vec3 c = p.position().add(0, 1, 0);
-                    lv.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, c.x, c.y, c.z, 12, 0.4, 0.5, 0.4, 0.06);
-                    lv.sendParticles(ParticleTypes.FLAME, c.x, c.y, c.z, 4, 0.3, 0.4, 0.3, 0.02);
+                    Fx.s(lv, Burner.BLUE, c.x, c.y, c.z, 14, 0.4, 0.5, 0.4, 0.06);
+                    Fx.s(lv, ParticleTypes.FLAME, c.x, c.y, c.z, 5, 0.3, 0.4, 0.3, 0.02);
                     for (Entity e : targets(lv, p, p.getBoundingBox().inflate(2.0))) {
                         hit(lv, p, e, (float) (4 * dmg(p)));
                         Burner.ignite(e, 6);
@@ -731,6 +763,96 @@ public class Abilities {
                 });
             }
         }
+    }
+
+    /** Explosion de presion de aire (o de fuego azul en Burner) bajo los pies al impulsarse. */
+    private static void feetBurst(ServerPlayer p, ServerLevel l, boolean burn, int t) {
+        Vec3 feet = p.position().add(0, 0.15, 0);
+        double r = 2.5 + 1.2 * t;
+        Fx.radial(l, burn ? Burner.BLUE : ParticleTypes.CLOUD, feet, 32, 0.9 + 0.2 * t, 0.05);
+        Fx.radial(l, burn ? ParticleTypes.FLAME : ParticleTypes.POOF, feet, 22, 0.6, 0.1);
+        Fx.ring(l, burn ? Burner.BLUE : ParticleTypes.CLOUD, feet, new Vec3(0, 1, 0), r * 0.5, 20, 0);
+        Fx.p(l, ParticleTypes.EXPLOSION, feet, 2, 0.6, 0);
+        Fx.p(l, burn ? Burner.BLUE : ParticleTypes.CLOUD, feet, 30, 0.5, 0.25);
+        for (Entity e : targets(l, p, p.getBoundingBox().inflate(r))) {
+            knock(e, e.position().subtract(p.position()), 1.2 + 0.4 * t, 0.5);
+            if (burn) { hit(l, p, e, (float) (3 * dmg(p))); Burner.ignite(e, 6); }
+        }
+        if (burn) {
+            for (int k = 0; k < 6; k++) {
+                double a = Math.PI * 2 * k / 6;
+                Burner.groundFire(l, feet.add(Math.cos(a) * 1.8, 0, Math.sin(a) * 1.8), 80);
+            }
+            Fx.flame(l, feet, 1.4, 2.2, 12);
+            l.playSound(null, p.blockPosition(), SoundEvents.FIRECHARGE_USE, SoundSource.PLAYERS, 2f, 0.7f);
+        }
+        l.playSound(null, p.blockPosition(), SoundEvents.GENERIC_EXPLODE, SoundSource.PLAYERS, 1.5f, 1.2f);
+        l.playSound(null, p.blockPosition(), SoundEvents.FIREWORK_ROCKET_LAUNCH, SoundSource.PLAYERS, 0.8f, 0.7f);
+    }
+
+    // =====================================================================
+    //  Guardia de la espada: bloquea TODO el dano como un escudo
+    // =====================================================================
+    private static final Map<UUID, Long> GUARD_UNTIL = new HashMap<>();
+    private static final Map<UUID, Entity> GUARD_FX = new HashMap<>();
+    private static final Map<UUID, Long> GUARD_SPARK = new HashMap<>();
+
+    public static boolean guarding(Player p) { return GUARD_UNTIL.containsKey(p.getUUID()); }
+
+    private static void guard(ServerPlayer p, ServerLevel l) {
+        if (guarding(p)) { endGuard(p, true); return; }
+        if (!needSword(p) || cd(p, GUARD, 40)) return;
+        GUARD_UNTIL.put(p.getUUID(), p.level().getGameTime() + 200);
+        msg(p, "§b§lGuardia §r§7activa (10 s): bloquea todo el daño. Pulsa I para bajarla");
+        l.playSound(null, p.blockPosition(), SoundEvents.ANVIL_LAND, SoundSource.PLAYERS, 1f, 1.6f);
+        sync(p);
+    }
+
+    public static void endGuard(ServerPlayer p, boolean notify) {
+        UUID id = p.getUUID();
+        boolean was = GUARD_UNTIL.remove(id) != null;
+        Entity e = GUARD_FX.remove(id);
+        if (e != null && !e.isRemoved()) e.discard();
+        GUARD_SPARK.remove(id);
+        if (was) {
+            sync(p);
+            if (notify) msg(p, "§7Guardia baja");
+        }
+    }
+
+    static void guardTick(ServerPlayer p) {
+        if (!guarding(p)) return;
+        UUID id = p.getUUID();
+        if (p.level().getGameTime() >= GUARD_UNTIL.get(id) || !holdsSword(p)) { endGuard(p, true); return; }
+        Vec3 look = p.getLookAngle();
+        Vec3 pos = p.getEyePosition().add(look.scale(1.1)).add(0, -0.3, 0);
+        Entity e = GUARD_FX.get(id);
+        if (e == null || e.isRemoved()) {
+            e = Fx.block((ServerLevel) p.level(), "minecraft:light_blue_stained_glass", pos, p.getYRot(), p.getXRot(),
+                    2.4, 3.0, 0.12, -1.2, -1.5, -0.06, 0, 6);
+            if (e != null) GUARD_FX.put(id, e);
+        } else {
+            e.setPos(pos.x, pos.y, pos.z);
+            e.setYRot(p.getYRot());
+            e.setXRot(p.getXRot());
+        }
+    }
+
+    /** Efectos cuando la guardia bloquea un golpe (el evento cancela el dano). */
+    public static void blockHit(ServerPlayer p, DamageSource src) {
+        ServerLevel l = (ServerLevel) p.level();
+        Entity att = src.getEntity();
+        if (att instanceof LivingEntity la && la != p) knock(la, la.position().subtract(p.position()), 0.8, 0.2);
+        long now = l.getGameTime();
+        Long last = GUARD_SPARK.get(p.getUUID());
+        if (last != null && now - last < 5) return;   // evita spam con danos continuos (fuego...)
+        GUARD_SPARK.put(p.getUUID(), now);
+        Vec3 c = p.getEyePosition().add(p.getLookAngle().scale(1.1)).add(0, -0.3, 0);
+        Fx.p(l, ParticleTypes.ELECTRIC_SPARK, c, 25, 0.6, 0.3);
+        Fx.p(l, ParticleTypes.CRIT, c, 15, 0.6, 0.3);
+        Fx.ring(l, ParticleTypes.END_ROD, c, p.getLookAngle(), 1.2, 16, 0.1);
+        l.playSound(null, p.blockPosition(), SoundEvents.SHIELD_BLOCK, SoundSource.PLAYERS, 2f, 0.8f);
+        l.playSound(null, p.blockPosition(), SoundEvents.ANVIL_LAND, SoundSource.PLAYERS, 0.6f, 1.8f);
     }
 
     // =====================================================================

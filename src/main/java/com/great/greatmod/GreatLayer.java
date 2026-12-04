@@ -43,6 +43,7 @@ public class GreatLayer extends RenderLayer<AbstractClientPlayer, PlayerModel<Ab
         int raw = ClientState.get(p.getUUID());
         int st = raw & 3;
         boolean burner = (raw & 4) != 0;
+        boolean guard = (raw & 8) != 0;
         if (st <= 0 || p.isInvisible()) return;
 
         getParentModel().copyPropertiesTo(model);
@@ -53,6 +54,7 @@ public class GreatLayer extends RenderLayer<AbstractClientPlayer, PlayerModel<Ab
         ClientAnim.Entry an = ClientAnim.get(p.getUUID());
         float pr = ClientAnim.progress(p.getUUID(), partialTick);
         if (an != null && pr >= 0f) GreatAnim.apply(model, an.anim, pr);
+        else if (guard) GreatAnim.apply(model, GreatAnim.GUARD, 0.5f);
 
         int overlay = LivingEntityRenderer.getOverlayCoords(p, 0.0F);
         model.renderToBuffer(ps, buf.getBuffer(RenderType.entityCutoutNoCull(SKIN[st])), light, overlay, 1f, 1f, 1f, 1f);

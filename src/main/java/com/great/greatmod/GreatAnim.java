@@ -6,7 +6,7 @@ import net.minecraft.client.model.geom.ModelPart;
 /** Poses especiales por habilidad (solo cliente). t = progreso 0..1 de la animacion. */
 public class GreatAnim {
     public static final int PUNCH = 1, CLEAVE = 2, AURA = 3, UNCUT = 4, BEAR = 5,
-            BEHEAD = 6, BLOW = 7, CHARGE = 8, RELEASE = 9;
+            BEHEAD = 6, BLOW = 7, CHARGE = 8, RELEASE = 9, GUARD = 10, BURNER = 11, DASH = 12;
 
     private static float lerp(float a, float b, float t) { return a + (b - a) * t; }
     private static float seg(float t, float a, float b) { float x = (t - a) / (b - a); return x < 0 ? 0 : (x > 1 ? 1 : x); }
@@ -108,6 +108,33 @@ public class GreatAnim {
                 pose(m.leftLeg, lerp(-0.2f, 0.5f, s), 0f, -0.2f, w);
                 break;
             }
+            case GUARD: {   // espadon al frente, guardia alta
+                pose(m.body, 0.05f, 0.15f, 0f, 1f);
+                pose(m.rightArm, -1.15f, -0.35f, 0.1f, 1f);
+                pose(m.leftArm, -1.0f, 0.55f, -0.1f, 1f);
+                pose(m.rightLeg, -0.3f, 0f, 0.15f, 1f);
+                pose(m.leftLeg, 0.3f, 0f, -0.15f, 1f);
+                break;
+            }
+            case BURNER: {  // abre los brazos para pedir prestada la fuerza y luego cierra los punos
+                float a = ease(seg(t, 0f, 0.5f)), s = ease(seg(t, 0.5f, 0.75f)), w = 1 - ease(seg(t, 0.9f, 1f));
+                pose(m.body, lerp(lerp(0f, -0.2f, a), 0.2f, s), 0f, 0f, w);
+                pose(m.head, lerp(lerp(0f, -0.5f, a), 0.1f, s), 0f, 0f, w);
+                pose(m.rightArm, lerp(0f, -0.7f, s), 0f, lerp(lerp(0f, 1.5f, a), 0.3f, s), w);
+                pose(m.leftArm, lerp(0f, -0.7f, s), 0f, lerp(lerp(0f, -1.5f, a), -0.3f, s), w);
+                pose(m.rightLeg, 0f, 0f, 0.3f * a, w);
+                pose(m.leftLeg, 0f, 0f, -0.3f * a, w);
+                break;
+            }
+            case DASH: {    // se inclina hacia adelante al impulsarse
+                float w = 1 - ease(seg(t, 0.6f, 1f));
+                pose(m.body, 0.6f, 0f, 0f, w);
+                pose(m.rightArm, 0.9f, 0f, 0.2f, w);
+                pose(m.leftArm, 0.9f, 0f, -0.2f, w);
+                pose(m.rightLeg, 0.7f, 0f, 0f, w);
+                pose(m.leftLeg, -0.5f, 0f, 0f, w);
+                break;
+            }
             default: break;
         }
         // las capas exteriores (mangas, pantalon, chaqueta, sombrero) siguen a las partes base
@@ -131,6 +158,8 @@ public class GreatAnim {
             case BLOW: return (t > 0.5f && t < 0.85f) ? 1.0f : 0f;
             case CHARGE: return 0.1f + 1.0f * t;
             case RELEASE: return 4.0f * (1 - t);
+            case BURNER: return t < 0.5f ? 0f : 1.5f * (1 - seg(t, 0.5f, 1f));
+            case DASH: return 1.0f * (1 - t);
             default: return 0f;
         }
     }
